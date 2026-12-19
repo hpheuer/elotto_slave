@@ -1,6 +1,6 @@
 /* GCP measurement slave.
  *
- * An Ethernet node that answers the 'P'/'B'/'M'/'D'/'A' commands over UDP and
+ * An Ethernet node that answers the 'P'/'K'/'M'/'D'/'A'/'R' commands over UDP and
  * serves HTTP, so it can be updated over the wire like every other node.
  *
  * With rollback armed, an app that cannot be reached over the network is rolled
@@ -41,7 +41,7 @@ static const char *TAG = "slave";
 #define TLOG(fmt, ...) do { uint64_t _ms = esp_timer_get_time() / 1000; \
     printf("[%5llu.%03llu] " fmt, _ms / 1000, _ms % 1000, ##__VA_ARGS__); } while(0)
 
-// Segments per run come FROM THE MASTER: 'B' and 'M' carry the count, so a
+// Segments per run come FROM THE MASTER: 'M' carries the count, so a
 // duplicated constant on each side cannot let the nodes integrate different
 // windows while every published number stays plausible.
 //
@@ -253,7 +253,7 @@ static void link_poll_abort(void)
 
 /* Segment count for this run: what the master asked for, or this node's own
  * default if the command carried none. `arg` points just past the command
- * letter (and past the ',' for 'B'). */
+ * letter. */
 static int seg_from_cmd(const char *arg)
 {
     int nseg = arg ? atoi(arg) : 0;
@@ -420,7 +420,7 @@ static esp_err_t calibrate_handler(httpd_req_t *req)
 /* POST /expose?exp=<lines>[&gain=<g>] — set this node's operating point by hand,
  * so the master's /diag page can try an operating point against a live
  * mean_px. Shared implementation (camera.h): the master
- * serves the same path for its own sensor, and four nodes must not disagree
+ * serves the same path for its own sensor, and the nodes must not disagree
  * about clamps or read-back. Refused while measuring, via the same predicate
  * that refuses OTA. */
 static esp_err_t expose_handler(httpd_req_t *req)
@@ -491,7 +491,6 @@ static httpd_handle_t start_webserver(void)
  * Protocol (see components/elotto_link/include/elotto_link.h):
  *   P        → OK                  (discovery)
  *   K<ms>    → OK:exp,gain,bias,mbit_s,<G|U>        (calibrate the camera)
- *   B<n>,<s> → OK                  (baseline, n runs of s segments each)
  *   M<s>     → Z:<float>            (measure s segments)
  *              E:<reason>          (camera stopped -- no z exists for this run)
  *   D        → D:ready,bias,sigma,mbit_s,stalls,stuck
@@ -595,7 +594,7 @@ static void link_task(void *arg)
              * a different bar to its own camera than its peers do. If the count
              * is absent the fixed bar stays in force, which is logged loudly
              * here — tolerable ONLY because this decides an exposure rung and
-             * never enters a combine, unlike the segment count on 'B'/'M'. */
+             * never enters a combine, unlike the segment count on 'M'. */
             int budget = atoi(cmd + 1);
             if (budget < 2000)   budget = 2000;
             if (budget > 120000) budget = 120000;
@@ -642,11 +641,6 @@ static void link_task(void *arg)
                 log_camera_stats("after-calibration");
             }
             link_reply(&from, seq, r);
-
-        } else if (cmd[0] == 'B') {
-            /* No baseline phase: a master that still sends B is the wrong
-             * image; refuse rather than measure. */
-            link_reply(&from, seq, "E:no baseline");
 
         } else if (cmd[0] == 'M') {
             session_mark();
@@ -764,7 +758,7 @@ static void link_task(void *arg)
             /* ...plus this node's own image, tagged rather than positional so
              * the master's field-order parse cannot trip over it and an older
              * master simply never looks. The master shows it per node in
-             * /diagjson?all=1: "all four nodes run the same code" is a policy,
+             * /diagjson?all=1: "all nodes run the same code" is a policy,
              * not a fact. */
             const esp_app_desc_t *desc = esp_app_get_description();
             char sha[17] = {0};
