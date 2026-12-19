@@ -613,6 +613,14 @@ static void link_task(void *arg)
 
         } else if (cmd[0] == 'M') {
             session_mark();
+            /* A resend whose original never arrived (an answered one was served
+             * from the cache above). The array's window is over: a run started
+             * now would be combined with bits taken at another time. */
+            if (strstr(cmd, EL_RESEND_TAG)) {
+                link_reply(&from, seq, EL_VOID_MISSED);
+                TLOG("Run VOID -- only the resend of this 'M' arrived\n");
+                continue;
+            }
             g_abort = false;
             g_cam_fault = false;
             g_measuring = true;
