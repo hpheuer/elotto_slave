@@ -464,6 +464,9 @@ static httpd_handle_t start_webserver(void)
     cfg.recv_wait_timeout = 20;   /* /update streams a multi-hundred-KB body */
     cfg.send_wait_timeout = 20;
     cfg.lru_purge_enable  = true;
+    /* CONFIG_LWIP_MAX_SOCKETS 10 − 3 the server keeps for itself − 1 for the
+     * command port. */
+    cfg.max_open_sockets  = 6;
 
     httpd_handle_t srv = NULL;
     ESP_ERROR_CHECK(httpd_start(&srv, &cfg));
@@ -506,24 +509,30 @@ static bool cal_abort_cb(void)
     link_poll_abort();
     return g_abort;
 }
-static void link_task(void *arg)
+/* The command port. ⚠ Opened BEFORE the web server starts: open web connections
+ * can use up every lwIP socket, and a node that does not get this one measures
+ * nothing until it is rebooted, while its pages look healthy. */
+static bool link_open(void)
 {
-    // This task IS the entropy consumer. The camera extraction task is
-    // CPU-hungry, so a consumer at or below its priority starves the producer
-    // (see camera.h).
     s_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (s_sock < 0) { ESP_LOGE(TAG, "socket() failed"); vTaskDelete(NULL); return; }
+    if (s_sock < 0) { ESP_LOGE(TAG, "socket() failed"); return false; }
     struct sockaddr_in me = {
         .sin_family      = AF_INET,
         .sin_port        = htons(ELOTTO_LINK_CMD_PORT),
         .sin_addr.s_addr = htonl(INADDR_ANY),   /* also receives the broadcast */
     };
-    if (bind(s_sock, (struct sockaddr *)&me, sizeof(me)) < 0) {
-        ESP_LOGE(TAG, "bind(%d) failed", ELOTTO_LINK_CMD_PORT);
-        close(s_sock);
-        vTaskDelete(NULL);
-        return;
-    }
+    if (bind(s_sock, (struct sockaddr *)&me, sizeof(me)) == 0) return true;
+    ESP_LOGE(TAG, "bind(%d) failed", ELOTTO_LINK_CMD_PORT);
+    close(s_sock);
+    s_sock = -1;
+    return false;
+}
+
+static void link_task(void *arg)
+{
+    // This task IS the entropy consumer. The camera extraction task is
+    // CPU-hungry, so a consumer at or below its priority starves the producer
+    // (see camera.h).
     TLOG("GCP-Slave ready  UDP port %d  source=camera-only  streaming=%s\n",
          ELOTTO_LINK_CMD_PORT, camera_is_ready() ? "yes" : "NO");
 
@@ -866,6 +875,7 @@ void app_main(void)
         return;
     }
 
+    bool link_ok = link_open();
     httpd_handle_t srv = start_webserver();
     elotto_ota_register(srv, slave_busy);
     elotto_ota_mark_valid();
@@ -880,7 +890,8 @@ void app_main(void)
     // path plus float formatting, neither of which app_main's defaults promise.
     // PINNED off the extraction core for the same reason the master pins its
     // session task -- see ELOTTO_CAM_TASK_CORE in camera.h.
-    xTaskCreatePinnedToCore(link_task, "link", 6144, NULL,
-                            ELOTTO_CAM_TASK_PRIO + 1, NULL,
-                            ELOTTO_CAM_CONSUMER_CORE);
+    if (!link_ok || xTaskCreatePinnedToCore(link_task, "link", 6144, NULL,
+                                            ELOTTO_CAM_TASK_PRIO + 1, NULL,
+                                            ELOTTO_CAM_CONSUMER_CORE) != pdPASS)
+        ESP_LOGE(TAG, "NO COMMAND LINK -- the master cannot find this node");
 }
