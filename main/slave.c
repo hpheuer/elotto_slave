@@ -638,7 +638,7 @@ static void link_task(void *arg)
                  * the flush exists to remove. The master drops this node for
                  * this run and combines over √(k−1); one arm short of one run
                  * costs far less than a run of unknown provenance. */
-                link_reply(&from, seq, "V:ring flush timeout");
+                link_reply(&from, seq, EL_VOID_FLUSH);
                 TLOG("Run REFUSED -- ring flush did not settle in %d ms\n",
                      SLAVE_FLUSH_MS);
                 continue;
