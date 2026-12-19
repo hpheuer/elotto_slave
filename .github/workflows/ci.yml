@@ -1,0 +1,35 @@
+name: CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.0.1
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - chip: rev1
+            args: ''
+          - chip: rev3
+            args: -B build_rev3 -D SDKCONFIG=sdkconfig.rev3 -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.rev3"
+    steps:
+      # The shared components live in the master repo, side by side with this one.
+      - uses: actions/checkout@v4
+        with:
+          path: elotto_slave
+      - uses: actions/checkout@v4
+        with:
+          repository: hpheuer/elotto
+          path: elotto
+      - name: Build
+        shell: bash
+        working-directory: elotto_slave
+        run: |
+          git config --global --add safe.directory '*'
+          . "$IDF_PATH/export.sh"
+          idf.py ${{ matrix.args }} build

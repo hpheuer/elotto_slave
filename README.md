@@ -1,5 +1,7 @@
 # E-Lotto Slave — GCP Measurement Node (ESP32-P4)
 
+[![CI](https://github.com/hpheuer/elotto_slave/actions/workflows/ci.yml/badge.svg)](https://github.com/hpheuer/elotto_slave/actions/workflows/ci.yml)
+
 Worker firmware for the [E-Lotto GCP project](https://github.com/hpheuer/elotto). An ESP32-P4
 that runs the **identical GCP engine** as the master (same z math, same extraction code) and no
 lottery logic. It waits on **UDP port 5000** for commands from the master and measures on its
