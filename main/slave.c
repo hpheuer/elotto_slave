@@ -196,52 +196,56 @@ static uint32_t s_last_seq;
 static bool     s_have_last = false;
 static char     s_last_reply[ELOTTO_LINK_MAX];
 
+/* The command being executed, and whether the master resent it meanwhile
+ * (link_poll_abort() took the resend off the queue): its reply goes out twice. */
+static uint32_t s_cur_seq;
+static bool     s_cur_resent;
+
 static void link_reply(const struct sockaddr_in *to, uint32_t seq, const char *payload)
 {
     char msg[ELOTTO_LINK_MAX];
     int  n = elotto_link_pack(msg, sizeof(msg), seq, payload);
     if (n <= 0) return;
-    sendto(s_sock, msg, n, 0, (const struct sockaddr *)to, sizeof(*to));
+    int times = (seq == s_cur_seq && s_cur_resent) ? 2 : 1;
+    for (int i = 0; i < times; i++)
+        sendto(s_sock, msg, n, 0, (const struct sockaddr *)to, sizeof(*to));
     s_last_seq  = seq;
     s_have_last = true;
     snprintf(s_last_reply, sizeof(s_last_reply), "%s", payload);
 }
 
 /* Called from inside a run, where the command loop is not reading the socket.
- * PEEKs first and consumes only an 'A': anything else — typically the master's
- * resend of the command being executed right now — has to stay queued so the
- * command loop still sees it and can answer from the cache. */
+ * Takes an 'A', and anything that would hide one behind it: a resend of the
+ * command being executed (remembered, so its reply goes out twice) and foreign
+ * datagrams. Any other command stays queued for the command loop.
+ *
+ * Nothing drains the queue before a run: datagrams keep their order, so an 'A'
+ * still queued when an 'M' or 'K' has been read was sent AFTER it. */
 static void link_poll_abort(void)
 {
     char buf[ELOTTO_LINK_MAX];
     struct sockaddr_in from;
-    socklen_t fl = sizeof(from);
-    int n = recvfrom(s_sock, buf, sizeof(buf) - 1, MSG_PEEK | MSG_DONTWAIT,
-                     (struct sockaddr *)&from, &fl);
-    if (n <= 0) return;
-    buf[n] = '\0';
-
-    uint32_t seq;
-    char    *payload;
-    if (!elotto_link_parse(buf, &seq, &payload) || payload[0] != 'A') return;
-
-    fl = sizeof(from);
-    recvfrom(s_sock, buf, sizeof(buf) - 1, MSG_DONTWAIT, (struct sockaddr *)&from, &fl);
-    g_abort = true;
-    link_reply(&from, seq, "OK");
-}
-
-/* Drop whatever is queued. A leftover 'A' from an aborted session would
- * otherwise be consumed by the next run and abort it too. */
-static void link_drain(void)
-{
-    char buf[ELOTTO_LINK_MAX];
-    struct sockaddr_in from;
-    socklen_t fl;
     for (;;) {
-        fl = sizeof(from);
-        if (recvfrom(s_sock, buf, sizeof(buf) - 1, MSG_DONTWAIT,
-                     (struct sockaddr *)&from, &fl) <= 0) return;
+        socklen_t fl = sizeof(from);
+        int n = recvfrom(s_sock, buf, sizeof(buf) - 1, MSG_PEEK | MSG_DONTWAIT,
+                         (struct sockaddr *)&from, &fl);
+        if (n < 0) return;
+        buf[n] = '\0';
+
+        uint32_t seq = 0;
+        char    *payload = NULL;
+        bool ours  = elotto_link_parse(buf, &seq, &payload);
+        bool abort = ours && payload[0] == 'A';
+        if (ours && !abort && seq != s_cur_seq) return;
+
+        char drop[4];
+        recvfrom(s_sock, drop, sizeof(drop), MSG_DONTWAIT, NULL, NULL);
+        if (abort) {
+            g_abort = true;
+            link_reply(&from, seq, "OK");
+            return;
+        }
+        if (ours) s_cur_resent = true;
     }
 }
 
@@ -358,6 +362,16 @@ static esp_err_t diag_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
+/* CSRF guard of the sensor endpoints: see elotto_ota.h. */
+static bool lan_ok(httpd_req_t *req)
+{
+    if (elotto_httpd_lan_origin(req)) return true;
+    httpd_resp_set_status(req, "403 Forbidden");
+    httpd_resp_set_type(req, "text/plain");
+    httpd_resp_sendstr(req, "cross-origin request refused");
+    return false;
+}
+
 static esp_err_t root_handler(httpd_req_t *req)
 {
     static const char page[] =
@@ -411,6 +425,7 @@ static esp_err_t calibrate_handler(httpd_req_t *req)
  * that refuses OTA. */
 static esp_err_t expose_handler(httpd_req_t *req)
 {
+    if (!lan_ok(req)) return ESP_OK;
     return camera_expose_handle(req, slave_busy());
 }
 
@@ -427,12 +442,14 @@ static esp_err_t camlog_handler(httpd_req_t *req)
  * during a window. */
 static esp_err_t linearity_handler(httpd_req_t *req)
 {
+    if (!lan_ok(req)) return ESP_OK;
     return camera_linearity_handle(req, slave_busy());
 }
 
 /* GET /camtest — the extraction self-test, on this node's own silicon. */
 static esp_err_t camtest_handler(httpd_req_t *req)
 {
+    if (!lan_ok(req)) return ESP_OK;
     return camera_selftest_handle(req, slave_busy());
 }
 
@@ -527,6 +544,18 @@ static void link_task(void *arg)
             link_reply(&from, seq, s_last_reply);
             continue;
         }
+        s_cur_seq    = seq;
+        s_cur_resent = false;
+
+        /* An upload is running and ends in a reboot: take part in nothing. 'P'
+         * is answered like a node without a camera, so discovery leaves this
+         * one out; an 'M' of a session that did not see that is void. */
+        if (elotto_ota_updating() && strchr("PMK", cmd[0])) {
+            link_reply(&from, seq, cmd[0] == 'P' ? "E:firmware update running"
+                                 : cmd[0] == 'M' ? "V:firmware update running"
+                                                 : "OK:0,0,0.500000,0.000,U");
+            continue;
+        }
 
         if (cmd[0] == 'P') {
             /* ",cam=" names the bound chip for the master's camera-jump board.
@@ -574,7 +603,6 @@ static void link_task(void *arg)
             camera_cal_set_z_scale(gcp_z_per_bias(cal_segs));
             session_mark();     /* a sweep means a session owns this camera */
             g_abort = false;
-            link_drain();       // a stale 'A' must not abort the sweep it precedes
 
             char r[96];
             if (!camera_is_ready() || !s_cal) {
@@ -715,7 +743,7 @@ static void link_task(void *arg)
                  * two needing a shared clock.
                  * ⚠ Inside the `resp[0] == 'Z'` branch on purpose — a faulted
                  * or voided run has no window worth recording. */
-                camera_winlog_push(seq, mau);
+                camera_winlog_push(seq, mau, &ws);
             }
             link_reply(&from, seq, resp);
 
