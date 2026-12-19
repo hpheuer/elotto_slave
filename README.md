@@ -34,7 +34,8 @@ Camera wiring: CSI connector, SCCB on GPIO8/7, XCLK unwired (RPi-style modules c
 
 A node whose camera stops answers `E:<reason>` and is dropped and rebooted by the master.
 
-The rules that bind both repos: the master's [`CLAUDE.md`](https://github.com/hpheuer/elotto/blob/master/CLAUDE.md).
+How the whole array works: [ARCHITECTURE.md](https://github.com/hpheuer/elotto/blob/master/docs/ARCHITECTURE.md). Rules for
+changing the code: the master's [`CLAUDE.md`](https://github.com/hpheuer/elotto/blob/master/CLAUDE.md).
 
 ## Ethernet node
 
@@ -55,10 +56,10 @@ reverted on the next boot by design.
 | `GET /camtest` | extractor self-test and bit scan |
 | `POST /expose` | set exposure/gain live |
 | `GET /otainfo` | image version / slot / state |
-| `POST /update` | push firmware; **409** only while a window is open |
+| `POST /update` | push firmware; **409** for the whole session |
 | `POST /boot`, `POST /reboot` | select the next boot slot / reboot |
 
-⚠ `/expose`, `/linearity` and `/camtest` answer **409 for the whole session**. The node derives
+⚠ `/expose`, `/linearity`, `/camtest` and `/update` answer **409 for the whole session**. The node derives
 the session from the master's traffic: `M`/`K` latch it, `A` or 120 s without traffic releases it.
 
 ## ⚠ Three components come from the master repo
@@ -114,12 +115,12 @@ from a one-entry cache, so a lost reply costs a round trip, not a second measure
 Flashing is **over Ethernet**, like every other node:
 
 ```powershell
-cd D:\E-Lotto\elotto
-.\build.ps1 -C ../elotto_slave build      # rev v1.3 boards (slave0…slave3)
-$s='D:\E-Lotto\elotto_slave'; .\build.ps1 -C $s -B "$s\build_rev3" -D "SDKCONFIG=$s\sdkconfig.rev3" -D "SDKCONFIG_DEFAULTS=$s\sdkconfig.defaults;$s\sdkconfig.defaults.rev3" build   # rev v3.2 (slave4…slave8)
+# in elotto/, with an activated ESP-IDF v6.0.1 (build.ps1 there is the author's wrapper)
+idf.py -C ../elotto_slave build           # chip revision below v3.0
+$s=(Resolve-Path ..\elotto_slave).Path; idf.py -C $s -B "$s\build_rev3" -D "SDKCONFIG=$s\sdkconfig.rev3" -D "SDKCONFIG_DEFAULTS=$s\sdkconfig.defaults;$s\sdkconfig.defaults.rev3" build   # v3.0 and later
 
-curl.exe http://192.168.178.103/update --data-binary @../elotto_slave/build/elotto_slave.bin
-curl.exe http://192.168.178.172/update --data-binary @../elotto_slave/build_rev3/elotto_slave.bin
+curl.exe http://<slave>/update --data-binary @../elotto_slave/build/elotto_slave.bin
+curl.exe http://<slave>/update --data-binary @../elotto_slave/build_rev3/elotto_slave.bin
 ```
 
 The node writes the inactive slot, reboots, and marks itself valid only once its webserver
@@ -131,3 +132,7 @@ the partition table, or a board whose recovery updater is gone.
 on the v1.3 boards. `sdkconfig.defaults.rev3` flips exactly this for the v3.2 boards. It must
 also point `CONFIG_PARTITION_TABLE_CUSTOM_FILENAME` at `../elotto/partitions.csv`: all three
 projects share one table, or a board flashed by one cannot be updated by another.
+
+## License
+
+[MIT](LICENSE)
